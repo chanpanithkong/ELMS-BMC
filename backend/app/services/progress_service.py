@@ -13,6 +13,7 @@ from app.models.catalog import Course, Lesson, Module
 from app.models.learning import Certificate, Enrollment, EnrollmentEvent, LessonProgress, StudyStreakLog
 from app.models.media_quiz import Quiz, QuizAttempt
 from app.models.iam import User
+from app.services.arq_enqueue import enqueue_arq_job
 from app.services.audit_service import next_document_number
 
 
@@ -111,6 +112,7 @@ async def recalculate_enrollment_and_maybe_queue_cert(
     cert_queued = False
     cert_code: str | None = None
 
+    cert_id_to_enqueue: str | None = None
     if pct >= Decimal("100.00") and await _all_required_quizzes_passed(db, user_id, course.id):
         if enrollment.status != "completed":
             enrollment.status = "completed"
@@ -149,8 +151,12 @@ async def recalculate_enrollment_and_maybe_queue_cert(
                     )
                 )
                 cert_queued = True
+                cert_id_to_enqueue = str(cert.id)
             else:
                 cert_code = cert.certificate_code
+
+    if cert_id_to_enqueue:
+        await enqueue_arq_job("generate_certificate_job", cert_id_to_enqueue)
 
     return pct, cert_queued, cert_code
 

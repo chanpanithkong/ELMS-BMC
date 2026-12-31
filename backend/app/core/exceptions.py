@@ -33,4 +33,4 @@ def conflict(code: str = "CONFLICT", message: str = "Resource conflict", details
 
 
 def unprocessable(code: str = "VALIDATION_ERROR", message: str = "Validation failed", details: dict[str, Any] | None = None) -> AppError:
-    return AppError(code=code, message=message, status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, details=details)
+    return AppError(code=code, message=message, status_code=422, details=details)

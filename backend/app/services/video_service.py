@@ -13,6 +13,7 @@ from app.models.adm import AcademySetting, IntegrationConfig
 from app.models.catalog import Course, Lesson, Module
 from app.models.learning import Enrollment, LessonProgress
 from app.models.media_quiz import MediaAsset, VideoPlaybackToken, VideoTranscodeJob, VideoWatchEvent
+from app.services.arq_enqueue import enqueue_arq_job
 
 
 async def _active_video_provider(db: AsyncSession) -> str:
@@ -167,4 +168,5 @@ async def queue_transcode_job(db: AsyncSession, asset_id: uuid.UUID, actor_id: u
     db.add(job)
     await db.commit()
     await db.refresh(job)
+    await enqueue_arq_job("transcode_video_job", str(job.id))
     return job
