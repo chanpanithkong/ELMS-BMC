@@ -1,0 +1,187 @@
+name: elms-bmc
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-elms}
+      POSTGRES_USER: ${POSTGRES_USER:-elms_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-elms_strong_password_2026}
+      TZ: ${APP_TIMEZONE:-Asia/Phnom_Penh}
+    ports:
+      - "${POSTGRES_PORT:-5435}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-elms_user} -d ${POSTGRES_DB:-elms}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  pg_backup:
+    image: postgres:16-alpine
+    environment:
+      PGHOST: postgres
+      PGDATABASE: ${POSTGRES_DB:-elms}
+      PGUSER: ${POSTGRES_USER:-elms_user}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-elms_strong_password_2026}
+      TZ: ${APP_TIMEZONE:-Asia/Phnom_Penh}
+    volumes:
+      - pg_backups:/backups
+    depends_on:
+      postgres:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        mkdir -p /backups
+        while true; do
+          TS=$$(date +%Y%m%d_%H%M%S)
+          echo "[pg_backup] Starting backup elms_$$TS.dump.gz"
+          pg_dump -Fc | gzip > "/backups/elms_$$TS.dump.gz" || echo "[pg_backup] Backup failed"
+          find /backups -name "elms_*.dump.gz" -mtime +14 -delete
+          echo "[pg_backup] Backup finished. Sleeping 86400s..."
+          sleep 86400
+        done
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:-elms_redis_password_2026}"]
+    ports:
+      - "${REDIS_PORT:-6380}:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-elms_redis_password_2026}", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-elms_minio_admin}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-elms_minio_secret_2026}
+    ports:
+      - "${MINIO_API_PORT:-9010}:9000"
+      - "${MINIO_CONSOLE_PORT:-9011}:9001"
+    volumes:
+      - miniodata:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      REDIS_URL: ${REDIS_URL}
+      S3_ENDPOINT_URL: http://minio:9000
+      BACKUP_DIR: /backups
+    ports:
+      - "8000:8000"
+    volumes:
+      - pg_backups:/backups:ro
+      - elms_storage:/app/local_storage
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_started
+    command: ["/bin/sh", "-c", "alembic upgrade head && python -m app.services.seed && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2"]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/health/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    restart: unless-stopped
+
+  arq-worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      REDIS_URL: ${REDIS_URL}
+      S3_ENDPOINT_URL: http://minio:9000
+    volumes:
+      - elms_storage:/app/local_storage
+    depends_on:
+      backend:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: ["arq", "app.worker.WorkerSettings"]
+    restart: unless-stopped
+
+  frontend-web:
+    build:
+      context: ./frontend-web
+      dockerfile: Dockerfile
+      args:
+        INTERNAL_BACKEND_URL: http://backend:8000
+    environment:
+      PORT: "3000"
+      HOSTNAME: "0.0.0.0"
+      INTERNAL_BACKEND_URL: http://backend:8000
+      NEXT_PUBLIC_DEFAULT_LOCALE: ${DEFAULT_LOCALE:-km}
+    ports:
+      - "3000:3000"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+  frontend-admin:
+    build:
+      context: ./frontend-admin
+      dockerfile: Dockerfile
+      args:
+        INTERNAL_BACKEND_URL: http://backend:8000
+    environment:
+      PORT: "3001"
+      HOSTNAME: "0.0.0.0"
+      INTERNAL_BACKEND_URL: http://backend:8000
+      NEXT_PUBLIC_DEFAULT_LOCALE: ${DEFAULT_LOCALE:-en}
+    ports:
+      - "3001:3001"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+  nginx:
+    image: nginx:1.27-alpine
+    ports:
+      - "8080:8080"
+      - "8081:8081"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - backend
+      - frontend-web
+      - frontend-admin
+    restart: unless-stopped
+
+volumes:
+  pgdata: {}
+  pg_backups: {}
+  redisdata: {}
+  miniodata: {}
+  elms_storage: {}

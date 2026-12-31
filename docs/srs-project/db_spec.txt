@@ -1,0 +1,640 @@
+T users | master | IAM | User identity for Admins, Instructors and Students (single-brand academy).
+- full_name | VARCHAR(150) | — | N | — | Full display name (Latin or Khmer).
+- email | CITEXT | UQ | N | — | Login email address, unique across the academy.
+- phone | VARCHAR(20) | UQ | Y | NULL | Normalized E.164 Cambodian phone, e.g. +85512889900.
+- hashed_password | VARCHAR(255) | — | Y | NULL | Argon2id password hash; NULL allowed for Telegram-only accounts; never returned by API.
+- role | VARCHAR(20) | IDX | N | 'student' | CHECK IN ('admin','instructor','student'); coarse portal role.
+- telegram_user_id | BIGINT | UQ | Y | NULL | Linked Telegram numeric user ID for Mini App and bot alerts.
+- preferred_locale | VARCHAR(5) | — | N | 'km' | CHECK IN ('en','km'); drives UI routing and Telegram messages.
+- streak_days | INTEGER | — | N | 0 | Current consecutive study days projection (Asia/Phnom_Penh).
+- last_study_date | DATE | — | Y | NULL | Most recent study date in Asia/Phnom_Penh for streak rollover.
+- is_active | BOOLEAN | IDX | N | TRUE | Inactive accounts cannot log in or receive reminders.
+- mfa_enabled | BOOLEAN | — | N | FALSE | TOTP MFA enabled flag for privileged staff.
+- mfa_secret_encrypted | BYTEA | — | Y | NULL | AES-256-GCM encrypted TOTP secret.
+- failed_login_count | SMALLINT | — | N | 0 | Reset on successful authentication.
+- locked_until | TIMESTAMPTZ | — | Y | NULL | Temporary account lockout expiry.
+- last_login_at | TIMESTAMPTZ | — | Y | NULL | Timestamp of most recent login.
+
+T roles | config | IAM | Named fine-grained RBAC role assigned to staff and portal users.
+- code | VARCHAR(40) | UQ | N | — | Unique role code, e.g. ACADEMY_ADMIN, FINANCE_OFFICER.
+- name | VARCHAR(100) | — | N | — | Display name.
+- is_system | BOOLEAN | — | N | FALSE | Seeded system role cannot be deleted.
+- description | TEXT | — | Y | NULL | Summary of duties and scope.
+
+T permissions | global | IAM | Permission catalogue `<module>.<resource>:<letter>` seeded by migration.
+- code | VARCHAR(80) | UQ | N | — | e.g. cur.courses:P, ord.orders:A.
+- module_code | VARCHAR(5) | IDX | N | — | Module key.
+- action | CHAR(1) | — | N | — | CHECK IN ('V','C','U','D','A','J','P','R','X','E','M').
+- description | VARCHAR(200) | — | N | — | Human-readable meaning.
+
+T role_permissions | link | IAM | Grants a permission code to a role.
+- role_id | UUID | FK→roles; PK(role_id,permission_id) | N | — | Role.
+- permission_id | UUID | FK→permissions | N | — | Permission.
+
+T user_roles | link | IAM | Assigns fine-grained RBAC roles to users with optional record scope.
+- user_id | UUID | FK→users; IDX | N | — | User.
+- role_id | UUID | FK→roles | N | — | Role.
+- record_scope | VARCHAR(10) | — | N | 'all' | CHECK IN ('all','assigned','own'); instructors default to 'assigned'.
+
+T user_sessions | tenant | IAM | Active user login sessions across web, admin and Telegram Mini App.
+- user_id | UUID | FK→users; IDX | N | — | Session owner.
+- client_app | VARCHAR(20) | — | N | 'web' | CHECK IN ('web','admin','telegram_mini_app').
+- ip_address | INET | — | Y | NULL | Client IP address.
+- user_agent | VARCHAR(400) | — | Y | NULL | Client user agent string.
+- expires_at | TIMESTAMPTZ | — | N | — | Absolute session expiry.
+- revoked_at | TIMESTAMPTZ | — | Y | NULL | Revocation or logout timestamp.
+
+T refresh_tokens | tenant | IAM | Rotating refresh tokens (SHA-256 hash stored only).
+- session_id | UUID | FK→user_sessions; IDX | N | — | Parent session.
+- token_hash | CHAR(64) | UQ | N | — | SHA-256 hex digest of token.
+- family_id | UUID | IDX | N | — | Rotation family; reuse revokes entire family.
+- expires_at | TIMESTAMPTZ | — | N | — | Expiry timestamp.
+- rotated_at | TIMESTAMPTZ | — | Y | NULL | Timestamp when rotated.
+
+T login_attempts | ledger | IAM | Append-only record of authentication attempts for lockout and forensics.
+- email | CITEXT | IDX | N | — | Submitted login identifier.
+- channel | VARCHAR(20) | — | N | 'password' | CHECK IN ('password','telegram','mfa').
+- ip_address | INET | IDX | Y | NULL | Source IP address.
+- succeeded | BOOLEAN | — | N | — | Authentication outcome.
+- failure_reason | VARCHAR(40) | — | Y | NULL | Reason code on failure.
+
+T audit_logs | ledger | IAM | Append-only hash-chained audit trail of security and business events.
+- user_id | UUID | FK→users; IDX | Y | NULL | Acting user (NULL for webhook/system).
+- event_type | VARCHAR(60) | IDX | N | — | e.g. order.khqr_confirmed, certificate.issued.
+- entity_type | VARCHAR(60) | IDX(entity_type,entity_id) | Y | NULL | Target table or domain entity.
+- entity_id | UUID | — | Y | NULL | Target record ID.
+- ip_address | INET | — | Y | NULL | Caller IP address.
+- request_id | VARCHAR(64) | — | Y | NULL | Correlation ID from request header.
+- before_json | JSONB | — | Y | NULL | Masked state prior to change.
+- after_json | JSONB | — | Y | NULL | Masked state after change.
+- prev_hash | CHAR(64) | — | Y | NULL | SHA-256 hash of preceding audit row.
+- row_hash | CHAR(64) | UQ | N | — | SHA-256 hash of current row + prev_hash.
+
+T academy_settings | config | ADM | Single-brand academy profile and operational parameters (single active row).
+- academy_name_en | VARCHAR(200) | — | N | — | Academy legal/brand name (English).
+- academy_name_kh | VARCHAR(200) | — | Y | NULL | Academy legal/brand name (Khmer).
+- tax_id | VARCHAR(30) | — | Y | NULL | GDT taxpayer identification number if registered.
+- vat_registered | BOOLEAN | — | N | FALSE | Applies configured VAT code when TRUE.
+- base_currency | CHAR(3) | FK→currencies | N | 'USD' | Base pricing currency (USD).
+- display_secondary_currency | CHAR(3) | FK→currencies | N | 'KHR' | Secondary display currency (KHR).
+- default_exchange_rate | NUMERIC(18,8) | — | N | 4100.00000000 | Fallback KHR per 1 USD rate if daily rate unset.
+- time_zone | VARCHAR(40) | — | N | 'Asia/Phnom_Penh' | Business timezone for streaks and daily reports.
+- video_complete_threshold_pct | NUMERIC(5,2) | — | N | 90.00 | Watched % required to auto-complete a video lesson.
+- signed_url_ttl_secs | INTEGER | — | N | 900 | Default signed HLS URL expiry (15 minutes).
+- streak_reminder_hour_local | SMALLINT | — | N | 19 | Local Phnom Penh hour (0–23) for daily Telegram nudge.
+- support_email | VARCHAR(150) | — | Y | NULL | Student support contact email.
+- support_telegram | VARCHAR(80) | — | Y | NULL | Official Telegram support handle.
+- logo_url | VARCHAR(500) | — | Y | NULL | Brand logo URL for web, receipts and certificates.
+
+T currencies | global | ADM | Supported ISO 4217 currencies and rounding parameters.
+- code | CHAR(3) | UQ | N | — | ISO currency code: USD or KHR.
+- name | VARCHAR(60) | — | N | — | Currency name.
+- symbol | VARCHAR(10) | — | N | — | Display symbol ($ or ៛).
+- decimal_places | SMALLINT | — | N | 2 | Display decimals (2 for USD, 0 for KHR).
+- rounding_unit | NUMERIC(18,4) | — | N | 0.0100 | Cash rounding increment (0.01 USD, 100 KHR).
+- is_active | BOOLEAN | — | N | TRUE | Active flag.
+
+T exchange_rates | config | ADM | Effective-dated USD-to-KHR exchange rates.
+- from_currency | CHAR(3) | FK→currencies; IDX | N | 'USD' | Source currency.
+- to_currency | CHAR(3) | FK→currencies | N | 'KHR' | Target currency.
+- rate | NUMERIC(18,8) | — | N | — | Conversion multiplier, CHECK > 0.
+- effective_from | DATE | UQ(from_currency,to_currency,effective_from) | N | — | Effective date (Asia/Phnom_Penh).
+- source | VARCHAR(40) | — | N | 'manual' | Rate source (NBC, bank, manual).
+
+T tax_codes | config | ADM | Configurable tax codes (e.g. NT 0% education, VAT10 10% B2B).
+- code | VARCHAR(20) | UQ(code,effective_from) | N | — | Short tax code.
+- name_en | VARCHAR(100) | — | N | — | English label.
+- name_kh | VARCHAR(100) | — | Y | NULL | Khmer label.
+- rate_pct | NUMERIC(5,2) | — | N | 0.00 | Percentage rate, CHECK 0–100.
+- is_inclusive | BOOLEAN | — | N | FALSE | TRUE when price already includes tax.
+- effective_from | DATE | — | N | — | Effective start date.
+- is_active | BOOLEAN | — | N | TRUE | Active flag.
+
+T numbering_sequences | config | ADM | Atomic sequence counters for human-readable document numbers.
+- doc_type | VARCHAR(20) | UQ(doc_type,period_key) | N | — | e.g. ORD, CRT, PAY, RFD.
+- pattern | VARCHAR(60) | — | N | — | e.g. {DT}-{YYYY}-{SEQ:6}.
+- period_key | VARCHAR(10) | — | N | 'GLOBAL' | Year key (e.g. 2026) or GLOBAL.
+- next_value | BIGINT | — | N | 1 | Next integer allocated via SELECT FOR UPDATE.
+
+T payment_methods | config | ADM | Enabled payment methods (Bakong KHQR, Free, Manual Bank).
+- code | VARCHAR(30) | UQ | N | — | khqr, free, manual_bank.
+- name_en | VARCHAR(80) | — | N | — | English label.
+- name_kh | VARCHAR(80) | — | Y | NULL | Khmer label.
+- requires_manual_approval | BOOLEAN | — | N | FALSE | TRUE for manual bank transfers.
+- bank_account_info | JSONB | — | Y | NULL | Account number/QR display details for manual transfer.
+- is_active | BOOLEAN | — | N | TRUE | Active flag.
+
+T integration_configs | config | ADM | Adapter settings for Video HLS, Bakong KHQR, Telegram, SMTP and S3.
+- provider_type | VARCHAR(30) | IDX | N | — | CHECK IN ('video_hls','khqr','telegram','smtp','sms','s3').
+- adapter_name | VARCHAR(50) | UQ(provider_type,adapter_name) | N | — | e.g. cloudflare_stream, bunny, local_ffmpeg, sandbox_khqr.
+- mode | VARCHAR(20) | — | N | 'sandbox' | CHECK IN ('sandbox','production').
+- config_json | JSONB | — | N | '{}' | Non-secret configuration (bucket, CDN domain, bot username).
+- secrets_encrypted | BYTEA | — | Y | NULL | AES-256-GCM encrypted credentials/tokens.
+- is_active | BOOLEAN | — | N | FALSE | Active adapter flag per provider_type.
+- last_tested_at | TIMESTAMPTZ | — | Y | NULL | Last health-check timestamp.
+
+T arq_jobs | ledger | ADM | Tracking ledger for ARQ asynchronous background jobs and daily crons.
+- job_key | VARCHAR(120) | UQ | N | — | ARQ deterministic or UUID job ID.
+- job_type | VARCHAR(50) | IDX | N | — | certificate_pdf, streak_reminder, video_transcode, report_export.
+- status | VARCHAR(20) | IDX | N | 'queued' | CHECK IN ('queued','running','succeeded','failed','cancelled').
+- payload_json | JSONB | — | N | '{}' | Job arguments (no secrets).
+- result_json | JSONB | — | Y | NULL | Summary output or generated file key.
+- attempts | SMALLINT | — | N | 0 | Retry attempt count.
+- error_message | TEXT | — | Y | NULL | Last error traceback summary.
+- started_at | TIMESTAMPTZ | — | Y | NULL | Execution start time.
+- finished_at | TIMESTAMPTZ | — | Y | NULL | Execution finish time.
+
+T import_jobs | doc | ADM | Bulk XLSX/CSV import jobs (students, catalog, quiz questions).
+- import_type | VARCHAR(30) | IDX | N | — | students, courses, quiz_questions, coupons.
+- file_key | VARCHAR(400) | — | N | — | MinIO object key of uploaded source file.
+- total_rows | INTEGER | — | N | 0 | Total rows detected.
+- valid_rows | INTEGER | — | N | 0 | Rows passing validation.
+- error_rows | INTEGER | — | N | 0 | Rows with validation errors.
+- errors_json | JSONB | — | Y | NULL | Per-row validation error list.
+- committed_at | TIMESTAMPTZ | — | Y | NULL | Commit completion timestamp.
+
+T backup_runs | ledger | ADM | Automated PostgreSQL and MinIO backup and restore-test logs.
+- backup_type | VARCHAR(20) | IDX | N | 'full' | CHECK IN ('full','wal','minio_sync','restore_test').
+- status | VARCHAR(20) | — | N | 'running' | CHECK IN ('running','succeeded','failed').
+- storage_uri | VARCHAR(500) | — | Y | NULL | Encrypted off-site artifact path.
+- size_bytes | BIGINT | — | Y | NULL | Artifact size in bytes.
+- checksum_sha256 | CHAR(64) | — | Y | NULL | Integrity hash.
+- finished_at | TIMESTAMPTZ | — | Y | NULL | Completion timestamp.
+
+T notifications | tenant | NTF | In-app notification inbox for users.
+- user_id | UUID | FK→users; IDX | N | — | Recipient user.
+- type | VARCHAR(40) | IDX | N | — | enrollment, quiz_result, certificate, order, announcement, system.
+- title_en | VARCHAR(200) | — | N | — | English notification title.
+- title_kh | VARCHAR(200) | — | Y | NULL | Khmer notification title.
+- body_en | TEXT | — | N | — | English notification body.
+- body_kh | TEXT | — | Y | NULL | Khmer notification body.
+- link_url | VARCHAR(400) | — | Y | NULL | Relative portal deep link.
+- read_at | TIMESTAMPTZ | — | Y | NULL | Read timestamp (NULL = unread).
+
+T notification_templates | config | NTF | Bilingual templates for Email, Telegram, SMS and In-App alerts.
+- code | VARCHAR(50) | UQ(code,channel) | N | — | e.g. welcome_enrollment, daily_streak_nudge, cert_ready.
+- channel | VARCHAR(20) | — | N | — | CHECK IN ('in_app','email','telegram','sms').
+- subject_en | VARCHAR(200) | — | Y | NULL | English subject line.
+- subject_kh | VARCHAR(200) | — | Y | NULL | Khmer subject line.
+- body_en | TEXT | — | N | — | Jinja2 sandboxed English template.
+- body_kh | TEXT | — | N | — | Jinja2 sandboxed Khmer template.
+- is_active | BOOLEAN | — | N | TRUE | Active flag.
+
+T notification_deliveries | ledger | NTF | Append-only outbound message delivery log across channels.
+- template_code | VARCHAR(50) | IDX | Y | NULL | Template key used.
+- user_id | UUID | FK→users; IDX | Y | NULL | Recipient user.
+- channel | VARCHAR(20) | — | N | — | CHECK IN ('email','telegram','sms').
+- recipient_addr | VARCHAR(200) | — | N | — | Masked email, phone or Telegram chat ID.
+- status | VARCHAR(20) | IDX | N | 'queued' | CHECK IN ('queued','sent','failed','skipped').
+- provider_msg_id | VARCHAR(120) | — | Y | NULL | External message ID.
+- error_detail | TEXT | — | Y | NULL | Delivery failure reason.
+- sent_at | TIMESTAMPTZ | — | Y | NULL | Sent timestamp.
+
+T attachments | tenant | NTF | Metadata for private and public files stored in MinIO/S3.
+- owner_entity | VARCHAR(50) | IDX(owner_entity,owner_id) | N | — | e.g. courses, lessons, bank_transfer_proofs, certificates.
+- owner_id | UUID | — | N | — | Owning record ID.
+- object_key | VARCHAR(500) | UQ | N | — | S3/MinIO object key.
+- file_name | VARCHAR(255) | — | N | — | Sanitized original filename.
+- mime_type | VARCHAR(100) | — | N | — | Verified MIME type via magic bytes.
+- size_bytes | BIGINT | — | N | — | File size in bytes.
+- visibility | VARCHAR(15) | — | N | 'private' | CHECK IN ('public','private','signed').
+- scan_status | VARCHAR(20) | — | N | 'clean' | CHECK IN ('pending','clean','infected').
+
+T categories | master | CAT | Bilingual course catalog categories with display ordering.
+- slug | VARCHAR(80) | UQ | N | — | URL-friendly unique slug.
+- name_en | VARCHAR(120) | — | N | — | Category name (English).
+- name_kh | VARCHAR(120) | — | N | — | Category name (Khmer).
+- icon | VARCHAR(60) | — | Y | NULL | Lucide icon name or image URL.
+- sort_order | INTEGER | IDX | N | 0 | Display sort order ascending.
+- is_active | BOOLEAN | — | N | TRUE | Visible on public catalog.
+
+T courses | doc | CAT | Bilingual course master record with pricing, instructor assignment and publication state.
+- category_id | UUID | FK→categories; IDX | N | — | Primary course category.
+- instructor_id | UUID | FK→users; IDX | N | — | Lead assigned instructor.
+- slug | VARCHAR(140) | UQ | N | — | Public URL slug for /[locale]/courses/[slug].
+- title_en | VARCHAR(200) | — | N | — | Course title (English).
+- title_kh | VARCHAR(200) | — | N | — | Course title (Khmer).
+- summary_en | TEXT | — | N | — | Short marketing summary (English).
+- summary_kh | TEXT | — | N | — | Short marketing summary (Khmer).
+- description_en | TEXT | — | Y | NULL | Full syllabus overview (English, Markdown).
+- description_kh | TEXT | — | Y | NULL | Full syllabus overview (Khmer, Markdown).
+- level | VARCHAR(20) | IDX | N | 'beginner' | CHECK IN ('beginner','intermediate','advanced').
+- price_usd | NUMERIC(18,4) | — | N | 0.0000 | Base price in USD, CHECK >= 0.
+- is_free | BOOLEAN | — | N | FALSE | TRUE when price_usd = 0; enables direct free enroll.
+- thumbnail_url | VARCHAR(500) | — | Y | NULL | Public thumbnail asset URL.
+- promo_video_key | VARCHAR(300) | — | Y | NULL | Optional public preview HLS key.
+- certificate_enabled | BOOLEAN | — | N | TRUE | Issues QR certificate on 100% completion + quizzes passed.
+- avg_rating | NUMERIC(3,2) | — | N | 0.00 | Projection from approved course_reviews.
+- enrolled_count | INTEGER | — | N | 0 | Projection of active enrollments.
+- total_duration_secs | INTEGER | — | N | 0 | Sum of lesson durations in seconds.
+- tax_code_id | UUID | FK→tax_codes | Y | NULL | Default tax code (usually NT 0%).
+- published_at | TIMESTAMPTZ | — | Y | NULL | First publication timestamp.
+
+T course_tags | master | CAT | Reusable bilingual tags for catalog discovery and filtering.
+- slug | VARCHAR(60) | UQ | N | — | URL slug.
+- name_en | VARCHAR(80) | — | N | — | English tag label.
+- name_kh | VARCHAR(80) | — | Y | NULL | Khmer tag label.
+
+T course_tag_links | link | CAT | Many-to-many join between courses and course_tags.
+- course_id | UUID | FK→courses; PK(course_id,tag_id) | N | — | Course.
+- tag_id | UUID | FK→course_tags | N | — | Tag.
+
+T course_prerequisites | link | CAT | Optional prerequisite course dependencies.
+- course_id | UUID | FK→courses; PK(course_id,prerequisite_course_id) | N | — | Target course.
+- prerequisite_course_id | UUID | FK→courses | N | — | Required prior course, CHECK <> course_id.
+
+T course_reviews | tenant | CAT | Student course ratings and written reviews (moderated).
+- course_id | UUID | FK→courses; IDX | N | — | Reviewed course.
+- user_id | UUID | FK→users; UQ(course_id,user_id) | N | — | Enrolled student reviewer.
+- rating | SMALLINT | — | N | — | Star rating, CHECK BETWEEN 1 AND 5.
+- comment | TEXT | — | Y | NULL | Review comment text.
+- is_published | BOOLEAN | — | N | TRUE | Hidden by moderator when FALSE.
+
+T modules | master | CUR | Ordered curriculum sections belonging to a course.
+- course_id | UUID | FK→courses; IDX | N | — | Parent course.
+- title_en | VARCHAR(200) | — | N | — | Module title (English).
+- title_kh | VARCHAR(200) | — | N | — | Module title (Khmer).
+- sort_order | INTEGER | IDX(course_id,sort_order) | N | 0 | Display sequence within course.
+
+T lessons | master | CUR | Individual learning items inside a module (video, article, quiz, download).
+- module_id | UUID | FK→modules; IDX | N | — | Parent module.
+- title_en | VARCHAR(200) | — | N | — | Lesson title (English).
+- title_kh | VARCHAR(200) | — | N | — | Lesson title (Khmer).
+- type | VARCHAR(20) | IDX | N | 'video' | CHECK IN ('video','article','quiz','download').
+- video_url_or_key | VARCHAR(500) | — | Y | NULL | HLS manifest key, Cloudflare/Bunny ID or URL.
+- media_asset_id | UUID | FK→media_assets | Y | NULL | Linked uploaded video/file asset.
+- duration_secs | INTEGER | — | N | 0 | Expected duration in seconds, CHECK >= 0.
+- content_en | TEXT | — | Y | NULL | Bilingual article/notes (English, Markdown).
+- content_kh | TEXT | — | Y | NULL | Bilingual article/notes (Khmer, Markdown).
+- attachment_url | VARCHAR(500) | — | Y | NULL | Downloadable PDF/worksheet asset URL or key.
+- is_free_preview | BOOLEAN | — | N | FALSE | Accessible via signed preview URL without enrollment.
+- is_required | BOOLEAN | — | N | TRUE | Counts toward enrollments.progress_pct when TRUE.
+- sort_order | INTEGER | IDX(module_id,sort_order) | N | 0 | Display sequence within module.
+
+T lesson_resources | master | CUR | Additional downloadable files and reference links attached to a lesson.
+- lesson_id | UUID | FK→lessons; IDX | N | — | Parent lesson.
+- title_en | VARCHAR(150) | — | N | — | Resource label (English).
+- title_kh | VARCHAR(150) | — | Y | NULL | Resource label (Khmer).
+- resource_type | VARCHAR(20) | — | N | 'file' | CHECK IN ('file','external_link').
+- url_or_key | VARCHAR(500) | — | N | — | MinIO object key or HTTPS link.
+- sort_order | INTEGER | — | N | 0 | Display sequence.
+
+T course_versions | ledger | CUR | Immutable snapshot created each time a course is published.
+- course_id | UUID | FK→courses; IDX | N | — | Source course.
+- version_no | INTEGER | UQ(course_id,version_no) | N | — | Sequential publish version.
+- snapshot_json | JSONB | — | N | '{}' | Serialized modules, lessons and pricing snapshot.
+- published_by | UUID | FK→users | N | — | Approving admin/instructor.
+
+T media_assets | master | VID | Uploaded video, PDF, image and HLS package records stored in MinIO/S3.
+- course_id | UUID | FK→courses; IDX | Y | NULL | Associated course (optional).
+- asset_type | VARCHAR(20) | IDX | N | 'video' | CHECK IN ('video','pdf','image','archive').
+- provider | VARCHAR(30) | — | N | 'local_minio' | CHECK IN ('local_minio','cloudflare_stream','bunny_net').
+- raw_object_key | VARCHAR(500) | — | N | — | Original upload object key.
+- hls_manifest_key | VARCHAR(500) | — | Y | NULL | Adaptive .m3u8 master playlist key.
+- external_video_id | VARCHAR(150) | — | Y | NULL | Cloudflare Stream or Bunny video UID.
+- mime_type | VARCHAR(100) | — | N | — | Verified MIME type.
+- size_bytes | BIGINT | — | N | — | File size in bytes.
+- duration_secs | INTEGER | — | Y | NULL | Extracted duration from FFmpeg/provider.
+- resolution_max | VARCHAR(20) | — | Y | NULL | Highest rendition (e.g. 1080p, 720p).
+- ready_for_playback | BOOLEAN | — | N | FALSE | TRUE once HLS transcode succeeds.
+
+T video_transcode_jobs | doc | VID | Asynchronous HLS transcoding jobs via ARQ + FFmpeg or external provider.
+- media_asset_id | UUID | FK→media_assets; IDX | N | — | Source media asset.
+- provider | VARCHAR(30) | — | N | 'local_ffmpeg' | Transcode backend adapter.
+- target_renditions | JSONB | — | N | '["360p","720p","1080p"]' | ABR ladder requested.
+- progress_pct | NUMERIC(5,2) | — | N | 0.00 | Transcode progress %.
+- error_message | TEXT | — | Y | NULL | Failure details.
+- completed_at | TIMESTAMPTZ | — | Y | NULL | Finish timestamp.
+
+T video_playback_tokens | ledger | VID | Audit log of issued short-lived signed HLS playback URLs.
+- user_id | UUID | FK→users; IDX | Y | NULL | Requesting user (NULL for anonymous free preview).
+- lesson_id | UUID | FK→lessons; IDX | N | — | Target video lesson.
+- token_hash | CHAR(64) | UQ | N | — | SHA-256 hash of signed playback token.
+- is_preview | BOOLEAN | — | N | FALSE | TRUE if issued under is_free_preview rule.
+- ip_address | INET | — | Y | NULL | Client IP bound to token policy.
+- expires_at | TIMESTAMPTZ | IDX | N | — | Expiry timestamp (default +900 s).
+
+T video_watch_events | ledger | VID | Periodic player telemetry for engagement analytics and drop-off heatmaps.
+- user_id | UUID | FK→users; IDX | N | — | Watching student.
+- lesson_id | UUID | FK→lessons; IDX | N | — | Video lesson.
+- session_id | UUID | — | N | — | Client player session UUID.
+- position_secs | INTEGER | — | N | — | Current playhead position in seconds.
+- playback_rate | NUMERIC(3,2) | — | N | 1.00 | Speed (e.g. 1.00, 1.50).
+- rendition | VARCHAR(10) | — | Y | NULL | Active HLS level (360p/720p/1080p).
+- event_type | VARCHAR(20) | — | N | 'heartbeat' | CHECK IN ('play','pause','seek','heartbeat','complete').
+
+T quizzes | master | QIZ | Assessment configuration attached one-to-one with a quiz lesson.
+- lesson_id | UUID | FK→lessons; UQ | N | — | Owning quiz lesson.
+- passing_score_pct | NUMERIC(5,2) | — | N | 80.00 | Minimum % required to pass, CHECK 1–100.
+- time_limit_mins | INTEGER | — | Y | NULL | Optional countdown timer in minutes.
+- max_attempts | SMALLINT | — | N | 3 | Maximum allowed attempts per student (0 = unlimited).
+- shuffle_questions | BOOLEAN | — | N | FALSE | Randomizes question order per attempt.
+- is_required_for_cert | BOOLEAN | — | N | TRUE | Must be passed before certificate generation.
+
+T quiz_questions | master | QIZ | Bilingual multiple-choice questions for a quiz.
+- quiz_id | UUID | FK→quizzes; IDX | N | — | Parent quiz.
+- question_en | TEXT | — | N | — | Question prompt (English).
+- question_kh | TEXT | — | N | — | Question prompt (Khmer).
+- options_json | JSONB | — | N | '[]' | Array of {en, kh} answer options (min 2, max 6).
+- correct_option_index | SMALLINT | — | N | — | Zero-based index of correct option; hidden from student API.
+- explanation_en | TEXT | — | Y | NULL | Post-submission explanation (English).
+- explanation_kh | TEXT | — | Y | NULL | Post-submission explanation (Khmer).
+- sort_order | INTEGER | IDX(quiz_id,sort_order) | N | 0 | Display order.
+
+T quiz_attempts | ledger | QIZ | Recorded student quiz submission with server-calculated score.
+- user_id | UUID | FK→users; IDX | N | — | Attempting student.
+- quiz_id | UUID | FK→quizzes; IDX | N | — | Target quiz.
+- attempt_no | SMALLINT | UQ(user_id,quiz_id,attempt_no) | N | — | Sequential attempt number.
+- answers_json | JSONB | — | N | '{}' | Submitted map of question_id → selected_option_index.
+- correct_count | SMALLINT | — | N | 0 | Number of correctly answered questions.
+- total_questions | SMALLINT | — | N | 0 | Total questions graded.
+- score_pct | NUMERIC(5,2) | — | N | 0.00 | Computed percentage score (ROUND_HALF_UP).
+- passed | BOOLEAN | — | N | FALSE | TRUE when score_pct >= passing_score_pct.
+- started_at | TIMESTAMPTZ | — | N | — | Attempt start timestamp for timer check.
+- attempted_at | TIMESTAMPTZ | — | N | — | Submission timestamp.
+
+T quiz_attempt_answers | ledger | QIZ | Normalized per-question grading rows for item analysis reports.
+- attempt_id | UUID | FK→quiz_attempts; IDX | N | — | Parent attempt.
+- question_id | UUID | FK→quiz_questions; IDX | N | — | Graded question.
+- selected_index | SMALLINT | — | Y | NULL | Option chosen by student.
+- is_correct | BOOLEAN | — | N | — | Grading outcome.
+
+T orders | doc | ORD | Course purchase orders supporting Bakong KHQR, free enroll and manual bank transfer.
+- user_id | UUID | FK→users; IDX | N | — | Purchasing student.
+- course_id | UUID | FK→courses; IDX | N | — | Purchased course (primary single-course checkout).
+- coupon_id | UUID | FK→coupons | Y | NULL | Applied promotional coupon.
+- subtotal_usd | NUMERIC(18,4) | — | N | 0.0000 | Pre-discount USD price.
+- discount_usd | NUMERIC(18,4) | — | N | 0.0000 | Coupon discount in USD.
+- tax_usd | NUMERIC(18,4) | — | N | 0.0000 | Calculated tax in USD (0 for NT).
+- amount_usd | NUMERIC(18,4) | — | N | 0.0000 | Final payable amount in USD, CHECK >= 0.
+- amount_khr | NUMERIC(18,4) | — | N | 0.0000 | Final payable rounded KHR equivalent.
+- rounding_diff_khr | NUMERIC(18,4) | — | N | 0.0000 | KHR cash-rounding difference applied.
+- payment_method | VARCHAR(20) | IDX | N | 'khqr' | CHECK IN ('khqr','free','manual_bank').
+- khqr_ref | VARCHAR(100) | UQ | Y | NULL | Unique Bakong KHQR bill/MD5 transaction reference.
+- paid_at | TIMESTAMPTZ | — | Y | NULL | Payment confirmation timestamp.
+- expires_at | TIMESTAMPTZ | — | Y | NULL | KHQR checkout expiration timestamp.
+
+T order_items | line | ORD | Line-level order breakdown enabling future bundles or corporate seat packs.
+- course_id | UUID | FK→courses; IDX | N | — | Ordered course.
+- qty | SMALLINT | — | N | 1 | Seat quantity, CHECK >= 1.
+- unit_price_usd | NUMERIC(18,4) | — | N | 0.0000 | Snapshot unit price in USD.
+- discount_usd | NUMERIC(18,4) | — | N | 0.0000 | Line discount in USD.
+- tax_code_id | UUID | FK→tax_codes | Y | NULL | Applied tax code.
+- tax_usd | NUMERIC(18,4) | — | N | 0.0000 | Computed line tax.
+- line_total_usd | NUMERIC(18,4) | — | N | 0.0000 | Net + tax.
+
+T coupons | master | ORD | Promotional discount codes with expiry and usage limits.
+- code | VARCHAR(40) | UQ | N | — | Uppercase code, e.g. KHMER15.
+- discount_type | VARCHAR(15) | — | N | 'percent' | CHECK IN ('percent','fixed_usd').
+- discount_value | NUMERIC(18,4) | — | N | — | Percent (1–100) or fixed USD amount.
+- course_id | UUID | FK→courses | Y | NULL | NULL = valid for all paid courses.
+- max_uses | INTEGER | — | Y | NULL | Global redemption limit.
+- used_count | INTEGER | — | N | 0 | Incremented transactionally on paid order.
+- valid_from | TIMESTAMPTZ | — | N | — | Start validity timestamp.
+- valid_until | TIMESTAMPTZ | — | N | — | End validity timestamp.
+- is_active | BOOLEAN | — | N | TRUE | Active flag.
+
+T coupon_redemptions | link | ORD | Records each coupon redemption against a paid order.
+- coupon_id | UUID | FK→coupons; IDX | N | — | Redeemed coupon.
+- order_id | UUID | FK→orders; UQ | N | — | Paid order.
+- user_id | UUID | FK→users; IDX | N | — | Student user.
+- discount_usd | NUMERIC(18,4) | — | N | — | Actual discount granted.
+
+T khqr_transactions | ledger | ORD | Bakong KHQR payload generation, polling and webhook confirmation log.
+- order_id | UUID | FK→orders; IDX | N | — | Parent order.
+- khqr_md5 | CHAR(32) | UQ | N | — | Bakong MD5 hash for status verification.
+- qr_payload | TEXT | — | N | — | EMVCo KHQR string rendered to QR code.
+- currency | CHAR(3) | — | N | 'USD' | Requested QR currency (USD or KHR).
+- amount | NUMERIC(18,4) | — | N | — | QR amount requested.
+- bakong_hash | VARCHAR(128) | UQ | Y | NULL | Confirmed NBC Bakong transaction hash.
+- webhook_status | VARCHAR(20) | — | N | 'generated' | CHECK IN ('generated','confirmed','expired','mismatch','failed').
+- raw_callback_json | JSONB | — | Y | NULL | Verified callback payload (sensitive fields redacted).
+- confirmed_at | TIMESTAMPTZ | — | Y | NULL | Confirmation timestamp.
+
+T bank_transfer_proofs | doc | ORD | Manual bank slip submissions awaiting Finance Officer verification.
+- order_id | UUID | FK→orders; IDX | N | — | Linked pending order.
+- user_id | UUID | FK→users; IDX | N | — | Submitting student.
+- bank_name | VARCHAR(80) | — | N | — | e.g. ABA, ACLEDA, Wing.
+- transfer_ref | VARCHAR(80) | UQ | N | — | Bank reference number (duplicate blocked).
+- transfer_amount | NUMERIC(18,4) | — | N | — | Transferred amount claimed.
+- transfer_currency | CHAR(3) | — | N | 'USD' | USD or KHR.
+- proof_attachment_id | UUID | FK→attachments | N | — | Uploaded slip image/PDF.
+- reviewed_by | UUID | FK→users | Y | NULL | Finance Officer who approved/rejected.
+- reviewed_at | TIMESTAMPTZ | — | Y | NULL | Review timestamp.
+- reject_reason | TEXT | — | Y | NULL | Mandatory reason when rejected.
+
+T refunds | doc | ORD | Order refund requests with approval workflow and accounting export reference.
+- order_id | UUID | FK→orders; IDX | N | — | Original paid order.
+- amount_usd | NUMERIC(18,4) | — | N | — | Refund amount in USD (<= order paid amount).
+- amount_khr | NUMERIC(18,4) | — | N | — | Refund amount in KHR equivalent.
+- reason | TEXT | — | N | — | Mandatory refund reason.
+- revoke_enrollment | BOOLEAN | — | N | TRUE | Revokes course access when processed.
+- approved_by | UUID | FK→users | Y | NULL | Approving Finance/Academy Admin.
+- processed_at | TIMESTAMPTZ | — | Y | NULL | Payout completion timestamp.
+
+T enrollments | tenant | ENR | Active student access grant linking a user to a course.
+- user_id | UUID | FK→users; UQ(user_id,course_id) | N | — | Enrolled student.
+- course_id | UUID | FK→courses; IDX | N | — | Unlocked course.
+- order_id | UUID | FK→orders | Y | NULL | Originating order (NULL for free/admin manual enroll).
+- source | VARCHAR(20) | — | N | 'khqr' | CHECK IN ('khqr','free','manual_bank','admin_grant').
+- status | VARCHAR(20) | IDX | N | 'active' | CHECK IN ('active','completed','revoked').
+- enrolled_at | TIMESTAMPTZ | — | N | — | Unlock timestamp.
+- completed_at | TIMESTAMPTZ | — | Y | NULL | Timestamp when progress_pct hit 100% and quizzes passed.
+- progress_pct | NUMERIC(5,2) | — | N | 0.00 | Completion projection (0.00–100.00).
+
+T student_profiles | master | ENR | Extended demographic and learning preferences for students.
+- user_id | UUID | FK→users; UQ | N | — | Student user.
+- province | VARCHAR(80) | — | Y | NULL | Cambodian province/city (e.g. Phnom Penh, Siem Reap).
+- occupation | VARCHAR(100) | — | Y | NULL | Optional learner occupation.
+- education_level | VARCHAR(60) | — | Y | NULL | Optional highest education level.
+- bio | TEXT | — | Y | NULL | Optional learner bio.
+- reminders_opt_in | BOOLEAN | — | N | TRUE | Receives daily Telegram study-streak nudges.
+
+T enrollment_events | ledger | ENR | Append-only lifecycle events on enrollments (granted, completed, revoked).
+- enrollment_id | UUID | FK→enrollments; IDX | N | — | Target enrollment.
+- event_type | VARCHAR(30) | IDX | N | — | granted, manual_grant, progress_100, completed, revoked.
+- actor_user_id | UUID | FK→users | Y | NULL | Staff or system actor.
+- note | TEXT | — | Y | NULL | Context or revocation reason.
+
+T cohort_groups | master | ENR | Optional structured learner batches (e.g. corporate or bootcamp cohorts).
+- course_id | UUID | FK→courses; IDX | N | — | Assigned course.
+- name | VARCHAR(120) | UQ(course_id,name) | N | — | Cohort title.
+- start_date | DATE | — | Y | NULL | Cohort start date.
+- end_date | DATE | — | Y | NULL | Cohort end date.
+
+T cohort_members | link | ENR | Assigns enrolled students to a cohort group.
+- cohort_id | UUID | FK→cohort_groups; PK(cohort_id,user_id) | N | — | Cohort.
+- user_id | UUID | FK→users | N | — | Enrolled student.
+
+T lesson_progress | tenant | LRN | Per-student watch progress and completion status for each lesson.
+- user_id | UUID | FK→users; UQ(user_id,lesson_id) | N | — | Student user.
+- lesson_id | UUID | FK→lessons; IDX | N | — | Lesson.
+- watched_secs | INTEGER | — | N | 0 | Max/latest watched seconds for resume playback.
+- is_completed | BOOLEAN | IDX | N | FALSE | TRUE when lesson completion rule satisfied.
+- completed_at | TIMESTAMPTZ | — | Y | NULL | Completion timestamp.
+
+T study_streak_logs | ledger | LRN | Daily study activity records per student (Asia/Phnom_Penh date).
+- user_id | UUID | FK→users; UQ(user_id,study_date) | N | — | Student user.
+- study_date | DATE | IDX | N | — | Local Asia/Phnom_Penh calendar date.
+- lessons_touched | SMALLINT | — | N | 1 | Count of lessons progressed on that date.
+- minutes_studied | SMALLINT | — | N | 0 | Estimated minutes studied.
+- streak_value | INTEGER | — | N | 1 | Calculated streak count as of this date.
+
+T lesson_notes | tenant | LRN | Private timestamped notes written by students inside the player.
+- user_id | UUID | FK→users; IDX | N | — | Author student.
+- lesson_id | UUID | FK→lessons; IDX | N | — | Target lesson.
+- video_timestamp_secs | INTEGER | — | Y | NULL | Optional playback bookmark offset.
+- body | TEXT | — | N | — | Note text (Unicode EN/KH).
+
+T lesson_bookmarks | link | LRN | Saved favorite lessons for quick return inside My Learning.
+- user_id | UUID | FK→users; PK(user_id,lesson_id) | N | — | Student user.
+- lesson_id | UUID | FK→lessons | N | — | Bookmarked lesson.
+
+T lesson_discussions | tenant | LRN | Q&A comments attached to a lesson between students and instructors.
+- lesson_id | UUID | FK→lessons; IDX | N | — | Lesson.
+- user_id | UUID | FK→users; IDX | N | — | Author.
+- parent_id | UUID | FK→lesson_discussions | Y | NULL | Reply parent message ID.
+- body | TEXT | — | N | — | Comment text.
+- is_instructor_answer | BOOLEAN | — | N | FALSE | Highlighted official answer.
+
+T certificates | doc | CRT | Verifiable bilingual PDF certificates issued asynchronously via ARQ.
+- user_id | UUID | FK→users; UQ(user_id,course_id) | N | — | Graduate student.
+- course_id | UUID | FK→courses; IDX | N | — | Completed course.
+- template_id | UUID | FK→certificate_templates | Y | NULL | Template version used to render PDF.
+- certificate_code | VARCHAR(40) | UQ | N | — | Unique human-readable code, e.g. ELMS-2026-000142.
+- qr_verify_url | VARCHAR(500) | — | N | — | Public URL /[locale]/verify/[certificate_code].
+- pdf_url | VARCHAR(500) | — | Y | NULL | MinIO signed/stored PDF object key or URL.
+- student_name_snapshot | VARCHAR(150) | — | N | — | Frozen graduate name at issue time.
+- course_title_en_snapshot | VARCHAR(200) | — | N | — | Frozen English course title.
+- course_title_kh_snapshot | VARCHAR(200) | — | N | — | Frozen Khmer course title.
+- issued_at | TIMESTAMPTZ | — | Y | NULL | Timestamp when PDF finished and status = issued.
+
+T certificate_templates | config | CRT | Configurable bilingual HTML/PDF certificate layout templates.
+- code | VARCHAR(40) | UQ | N | — | Template identifier.
+- name | VARCHAR(120) | — | N | — | Display name.
+- html_template | TEXT | — | N | — | Sandboxed Jinja2 HTML with Noto Sans Khmer styling.
+- background_url | VARCHAR(500) | — | Y | NULL | Background image URL in MinIO.
+- signatory_name | VARCHAR(150) | — | Y | NULL | Director/signatory name.
+- signatory_title | VARCHAR(150) | — | Y | NULL | Signatory title.
+- is_default | BOOLEAN | — | N | FALSE | Default academy template flag.
+
+T certificate_verifications | ledger | CRT | Public verification scan logs for employer authenticity analytics.
+- certificate_id | UUID | FK→certificates; IDX | N | — | Verified certificate.
+- locale | VARCHAR(5) | — | N | 'en' | Locale used on verification page.
+- ip_hash | CHAR(64) | — | Y | NULL | Salted SHA-256 hash of viewer IP.
+- user_agent | VARCHAR(300) | — | Y | NULL | Browser/scanner user agent.
+
+T certificate_revocations | ledger | CRT | Immutable record of certificate revocations with reason.
+- certificate_id | UUID | FK→certificates; UQ | N | — | Revoked certificate.
+- revoked_by | UUID | FK→users | N | — | Admin user executing revocation.
+- reason | TEXT | — | N | — | Mandatory revocation reason.
+
+T telegram_links | tenant | TGB | Verified link between an ELMS user and a Telegram chat account.
+- user_id | UUID | FK→users; UQ | N | — | ELMS user.
+- telegram_user_id | BIGINT | UQ | N | — | Telegram numeric user ID.
+- chat_id | BIGINT | UQ | N | — | Telegram DM chat ID.
+- username | VARCHAR(80) | — | Y | NULL | Optional @username.
+- link_token_hash | CHAR(64) | — | Y | NULL | Hash of one-time deep-link token.
+- is_active | BOOLEAN | — | N | TRUE | FALSE when user blocks bot or unlinks.
+
+T telegram_webhook_events | ledger | TGB | Append-only deduplicated Telegram Bot webhook updates.
+- update_id | BIGINT | UQ | N | — | Telegram sequential update_id (idempotency).
+- update_type | VARCHAR(30) | IDX | N | — | message, callback_query, command.
+- payload_json | JSONB | — | N | '{}' | Raw sanitized update payload.
+- processed_status | VARCHAR(20) | — | N | 'processed' | processed, ignored, failed.
+
+T telegram_bot_commands | config | TGB | Registered bot commands and bilingual descriptions.
+- command | VARCHAR(30) | UQ | N | — | e.g. start, mycourses, streak, help.
+- description_en | VARCHAR(120) | — | N | — | English command description.
+- description_kh | VARCHAR(120) | — | N | — | Khmer command description.
+- is_enabled | BOOLEAN | — | N | TRUE | Active command flag.
+
+T study_reminder_schedules | tenant | TGB | Daily ARQ reminder dispatch records preventing duplicate nudges.
+- user_id | UUID | FK→users; UQ(user_id,scheduled_date) | N | — | Target student.
+- scheduled_date | DATE | IDX | N | — | Local Asia/Phnom_Penh date.
+- unfinished_courses | SMALLINT | — | N | 0 | Count of incomplete active enrollments.
+- next_lesson_id | UUID | FK→lessons | Y | NULL | Recommended next lesson linked in message.
+- sent_at | TIMESTAMPTZ | — | Y | NULL | Delivery timestamp.
+
+T instructor_profiles | master | INS | Extended bio, credentials and payout terms for assigned instructors.
+- user_id | UUID | FK→users; UQ | N | — | Instructor user (users.role = instructor).
+- headline_en | VARCHAR(200) | — | Y | NULL | Professional headline (English).
+- headline_kh | VARCHAR(200) | — | Y | NULL | Professional headline (Khmer).
+- bio_en | TEXT | — | Y | NULL | Biography (English).
+- bio_kh | TEXT | — | Y | NULL | Biography (Khmer).
+- avatar_url | VARCHAR(500) | — | Y | NULL | Profile portrait URL.
+- revenue_share_pct | NUMERIC(5,2) | — | N | 30.00 | Default revenue share % on paid net orders.
+- bank_details_encrypted | BYTEA | — | Y | NULL | AES-256-GCM encrypted payout bank details.
+
+T course_instructors | link | INS | Co-instructor assignments and optional split percentages per course.
+- course_id | UUID | FK→courses; PK(course_id,user_id) | N | — | Assigned course.
+- user_id | UUID | FK→users | N | — | Instructor user.
+- role_label | VARCHAR(30) | — | N | 'co_instructor' | CHECK IN ('lead','co_instructor','teaching_assistant').
+- split_pct | NUMERIC(5,2) | — | N | 100.00 | Share of instructor revenue pool %.
+
+T instructor_payouts | doc | INS | Monthly instructor payout batch header (optional module).
+- instructor_id | UUID | FK→users; IDX | N | — | Recipient instructor.
+- period_start | DATE | — | N | — | Reporting window start date.
+- period_end | DATE | — | N | — | Reporting window end date.
+- gross_sales_usd | NUMERIC(18,4) | — | N | 0.0000 | Total paid orders net of refunds in USD.
+- share_pct | NUMERIC(5,2) | — | N | 30.00 | Snapshot share percentage.
+- payout_amount_usd | NUMERIC(18,4) | — | N | 0.0000 | Computed instructor payout USD.
+- payout_amount_khr | NUMERIC(18,4) | — | N | 0.0000 | Equivalent KHR amount at batch rate.
+- payment_ref | VARCHAR(100) | — | Y | NULL | Bank transfer reference on payment.
+- paid_at | TIMESTAMPTZ | — | Y | NULL | Payout settlement timestamp.
+
+T instructor_payout_items | line | INS | Order-level revenue attribution lines for an instructor payout batch.
+- order_id | UUID | FK→orders; IDX | N | — | Originating paid or refunded order.
+- course_id | UUID | FK→courses | N | — | Course sold.
+- net_amount_usd | NUMERIC(18,4) | — | N | — | Signed order net amount (negative for refund).
+- share_usd | NUMERIC(18,4) | — | N | — | Computed instructor share for this order.
+
+T announcements | doc | COM | Broadcast announcements scoped to all students or one course.
+- course_id | UUID | FK→courses; IDX | Y | NULL | NULL = academy-wide broadcast.
+- title_en | VARCHAR(200) | — | N | — | English headline.
+- title_kh | VARCHAR(200) | — | Y | NULL | Khmer headline.
+- body_en | TEXT | — | N | — | English body.
+- body_kh | TEXT | — | Y | NULL | Khmer body.
+- publish_at | TIMESTAMPTZ | — | Y | NULL | Scheduled publish timestamp.
+- send_telegram | BOOLEAN | — | N | FALSE | Also dispatch via Telegram Bot.
+
+T announcement_reads | link | COM | Read receipt tracking per student and announcement.
+- announcement_id | UUID | FK→announcements; PK(announcement_id,user_id) | N | — | Announcement.
+- user_id | UUID | FK→users | N | — | Reader user.
+
+T course_faqs | master | COM | Bilingual frequently asked questions displayed on course detail pages.
+- course_id | UUID | FK→courses; IDX | N | — | Target course.
+- question_en | VARCHAR(300) | — | N | — | Question (English).
+- question_kh | VARCHAR(300) | — | Y | NULL | Question (Khmer).
+- answer_en | TEXT | — | N | — | Answer (English).
+- answer_kh | TEXT | — | Y | NULL | Answer (Khmer).
+- sort_order | INTEGER | — | N | 0 | Display order.
+
+T support_tickets | doc | COM | Student support tickets (payment issues, technical help, certificates).
+- user_id | UUID | FK→users; IDX | N | — | Reporting student.
+- assigned_to | UUID | FK→users; IDX | Y | NULL | Support specialist handling ticket.
+- category | VARCHAR(30) | — | N | 'general' | CHECK IN ('payment','video','quiz','certificate','account','general').
+- priority | VARCHAR(15) | — | N | 'normal' | CHECK IN ('low','normal','high','urgent').
+- subject | VARCHAR(200) | — | N | — | Ticket subject.
+- resolved_at | TIMESTAMPTZ | — | Y | NULL | Resolution timestamp.
+
+T support_ticket_messages | ledger | COM | Threaded conversation messages inside a support ticket.
+- ticket_id | UUID | FK→support_tickets; IDX | N | — | Parent ticket.
+- sender_id | UUID | FK→users | N | — | Message author.
+- body | TEXT | — | N | — | Message content.
+- is_internal_note | BOOLEAN | — | N | FALSE | Hidden from student when TRUE.
+
+T report_runs | ledger | RPT | History of executed analytical reports and exported files.
+- report_code | VARCHAR(20) | IDX | N | — | e.g. RPT-01 through RPT-24.
+- requested_by | UUID | FK→users; IDX | N | — | Requesting staff user.
+- format | VARCHAR(10) | — | N | 'json' | CHECK IN ('json','xlsx','csv','pdf').
+- params_json | JSONB | — | N | '{}' | Executed filter parameters.
+- status | VARCHAR(20) | — | N | 'completed' | queued, running, completed, failed.
+- file_key | VARCHAR(400) | — | Y | NULL | MinIO object key for exported artifact.
+- row_count | INTEGER | — | Y | NULL | Rows returned.
+
+T saved_report_filters | config | RPT | User-saved filter presets for recurring analytics views.
+- user_id | UUID | FK→users; IDX | N | — | Owner user.
+- report_code | VARCHAR(20) | — | N | — | Target report code.
+- name | VARCHAR(100) | — | N | — | Preset name.
+- params_json | JSONB | — | N | '{}' | Saved filter JSON.
